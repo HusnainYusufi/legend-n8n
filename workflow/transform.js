@@ -14,6 +14,7 @@ const COLS = {
 	name: ['اسم العميل', 'Complete Name', 'customer_name', 'name'],
 	mobile: ['رقم الجوال', 'Mobile', 'mobile', 'phone'],
 	city: ['المدينة', 'City', 'city'],
+	nationalAddress: ['العنوان الوطني المختصر', 'Short National Address', 'national_address'],
 	street: ['عنوان العميل', 'Street', 'address'],
 	payment: ['طريقة الدفع', 'Payment Method', 'payment'],
 	shipping: ['تكلفة الشحن', 'shipping_cost', 'shipping'],
@@ -136,6 +137,7 @@ for (const row of rows) {
 	const custName = `${rawName}${seriesNumber}`;
 	const mobile = pick(row, COLS.mobile) ?? '';
 	const city = pick(row, COLS.city) ?? '';
+	const nationalAddress = pick(row, COLS.nationalAddress) ?? '';
 	const street = pick(row, COLS.street) ?? '';
 	const paymentTerm = mapPayment(pick(row, COLS.payment));
 	const warehouse = mapWarehouse(city);
@@ -146,7 +148,8 @@ for (const row of rows) {
 		'Complete Name': custName,
 		Mobile: mobile,
 		City: city,
-		Street: street,
+		Street: nationalAddress,
+		'Street 2': street,
 		Country: COUNTRY,
 		'Is a Company': IS_A_COMPANY,
 	});
@@ -230,7 +233,7 @@ const wb = new ExcelJS.Workbook();
 
 // Tab 1 — Customer Data
 const ws1 = wb.addWorksheet('Customer Data');
-const custHeaders = ['Complete Name', 'Mobile', 'City', 'Street', 'Country', 'Is a Company'];
+const custHeaders = ['Complete Name', 'Mobile', 'City', 'Street', 'Street 2', 'Country', 'Is a Company'];
 writeRow(ws1, 1, custHeaders);
 styleHeader(ws1.getRow(1), custHeaders.length);
 customers.forEach((c, idx) => writeRow(ws1, idx + 2, custHeaders.map((h) => c[h])));

@@ -167,14 +167,21 @@ const out = {
 };
 
 // Build a second PDF holding only the unpaid orders' pages, when there are any.
+// Load a fresh copy of today's full PDF and REMOVE every page that is not an
+// unpaid page. copyPages([...]) fails inside the Code-node sandbox ("`indices`
+// must be of type `Array`"), so we use removePage(index) like the dedup above.
 if (unpaidPages.length > 0) {
-	const srcDoc = await PDFDocument.load(buf);
-	const unpaidDoc = await PDFDocument.create();
-	const keep = unpaidPages.slice().sort((a, b) => a - b);
-	for (const pageIndex of keep) {
-		const [copied] = await unpaidDoc.copyPages(srcDoc, [pageIndex]);
-		unpaidDoc.addPage(copied);
+	const unpaidSet = new Set(unpaidPages);
+	const unpaidDoc = await PDFDocument.load(buf);
+	const total = unpaidDoc.getPageCount();
+	const drop = [];
+	for (let i = 0; i < total; i++) {
+		if (!unpaidSet.has(i)) drop.push(i);
 	}
+	drop
+		.slice()
+		.sort((a, b) => b - a)
+		.forEach((idx) => unpaidDoc.removePage(idx));
 	const unpaidBytes = await unpaidDoc.save();
 	out.json.unpaidFileName = `${nextSeries}-unpaid.pdf`;
 	out.binary.unpaid = await helpers.prepareBinaryData(

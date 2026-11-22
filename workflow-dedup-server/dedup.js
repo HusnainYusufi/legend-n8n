@@ -189,6 +189,24 @@ if (unpaidPages.length > 0) {
 		out.json.unpaidFileName,
 		'application/pdf',
 	);
+
+	// Third PDF: the clean master = today's PDF without the duplicate pages AND
+	// without the unpaid pages. Build from a fresh copy of the original and
+	// remove both sets (removePages = duplicates, unpaidPages = unpaid), so the
+	// indices still line up with the original document.
+	const cleanDoc = await PDFDocument.load(buf);
+	const dropClean = Array.from(new Set([...removePages, ...unpaidPages]));
+	dropClean
+		.slice()
+		.sort((a, b) => b - a)
+		.forEach((idx) => cleanDoc.removePage(idx));
+	const cleanBytes = await cleanDoc.save();
+	out.json.cleanFileName = `${nextSeries}-clean.pdf`;
+	out.binary.clean = await helpers.prepareBinaryData(
+		Buffer.from(cleanBytes),
+		out.json.cleanFileName,
+		'application/pdf',
+	);
 }
 
 return [out];

@@ -204,8 +204,8 @@ const daily = {
 					'Unique kept: {{ $json.uniqueKept }}<br>' +
 					'Duplicates removed: {{ $json.duplicatesRemoved }} (compared against {{ $json.comparedAgainstFiles }} previous files)</p>' +
 					"<p><b>Removed duplicates:</b></p><ul>{{ $json.duplicates.map(d => '<li>Order ' + d.order + ' — already in ' + d.foundIn + '</li>').join('') }}</ul>" +
-						"{{ $json.hasUnpaid ? '<p><b>Unpaid orders (no payment method) — ' + $json.unpaidCount + ':</b></p><ul>' + $json.unpaidOrders.map(o => '<li>Order ' + o + '</li>').join('') + '</ul><p>The attached <b>' + $json.unpaidFileName + '</b> contains only these orders.</p>' : '<p>No unpaid orders.</p>' }}",
-				options: { fileAttachments: 'data,unpaid' },
+						"{{ $json.hasUnpaid ? '<p><b>Unpaid orders (no payment method) — ' + $json.unpaidCount + ':</b></p><ul>' + $json.unpaidOrders.map(o => '<li>Order ' + o + '</li>').join('') + '</ul><p>The attached <b>' + $json.unpaidFileName + '</b> contains only these orders. <b>' + $json.cleanFileName + '</b> is the master without these unpaid orders.</p>' : '<p>No unpaid orders.</p>' }}",
+				options: { fileAttachments: 'data,unpaid,clean' },
 			},
 			id: 'd9',
 			name: 'Send Email',

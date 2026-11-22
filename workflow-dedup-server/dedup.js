@@ -15,6 +15,52 @@ const FORM_NODE = 'On form submission';
 const EMAIL_FIELD = 'Send To Email';
 const TODAY_BINARY = 'Orders_PDF';
 
+// ── Unpaid-order detection ───────────────────────────────────────────────────
+// Salla invoice PDFs render Arabic as isolated, visually-reversed glyphs, so the
+// normal Unicode label text never appears. These are the exact glyph runs n8n
+// extracts for "طريقة الدفع" (payment method) and "تفاصيل الشحن" (the next
+// section). An order's payment is empty when nothing but punctuation sits
+// between the two.
+const PAY_LABEL_GLYPHS = 'ﻊ ﻓ ﺪ ﻟ ا ﺔ ﻘ ﻳ ﺮ ﻃ'; // طريقة الدفع
+const SHIP_LABEL_GLYPHS = 'ﻦ ﺤ ﺸ ﻟ ا ﻞ ﻴ ﺻ ﺎ ﻔ ﺗ'; // تفاصيل الشحن
+const stripSpaces = (s) => String(s).replace(/\s+/g, '');
+const PAY_LABEL = stripSpaces(PAY_LABEL_GLYPHS);
+const SHIP_LABEL = stripSpaces(SHIP_LABEL_GLYPHS);
+
+function isPaymentEmpty(pageText) {
+	const n = stripSpaces(pageText);
+	const pi = n.indexOf(PAY_LABEL);
+	if (pi === -1) return false; // no payment label on this page -> can't judge
+	const after = pi + PAY_LABEL.length;
+	const si = n.indexOf(SHIP_LABEL, after);
+	const slice = si > after ? n.slice(after, si) : n.slice(after, after + 40);
+	const value = slice.replace(/[:：؛\s]/g, '');
+	return value.length === 0;
+}
+
+// Group pages into orders for the unpaid check using a wider order-id pattern
+// (any 9-digit run). The dedup grouping above keeps its own narrower pattern so
+// dedup behaviour is unchanged; this one only decides which pages belong to an
+// unpaid order.
+function ordersFromPages9(pages) {
+	const groups = [];
+	let cur = null;
+	pages.forEach((p, idx) => {
+		const m = String(p).match(/\b(\d{9})\b/);
+		const o = m ? m[1] : null;
+		if (o) {
+			cur = { order: o, pages: [idx] };
+			groups.push(cur);
+		} else if (cur) {
+			cur.pages.push(idx);
+		} else {
+			cur = { order: 'UNKNOWN_' + idx, pages: [idx] };
+			groups.push(cur);
+		}
+	});
+	return groups;
+}
+
 function ordersFromPages(pages) {
 	const groups = [];
 	let cur = null;
@@ -87,18 +133,55 @@ const recipient = $(FORM_NODE).first().json[EMAIL_FIELD];
 const fileName = `${nextSeries}.pdf`;
 const binary = await helpers.prepareBinaryData(Buffer.from(bytes), fileName, 'application/pdf');
 
-return [
-	{
-		json: {
-			fileName,
-			nextSeries,
-			recipient,
-			totalOrdersToday: todayGroups.length,
-			uniqueKept: todayGroups.length - duplicates.length,
-			duplicatesRemoved: duplicates.length,
-			comparedAgainstFiles: items.length - 1,
-			duplicates,
-		},
-		binary: { data: binary },
+// ── Flag unpaid orders among the KEPT (non-duplicate) orders ─────────────────
+// An order with no payment method on its invoice means payment is not done.
+// Detect from the ORIGINAL page text and copy the ORIGINAL pages (indices here
+// are from today's full PDF, before duplicate pages were removed above).
+const todayPages = todayItem.json.text || [];
+const unpaidOrders = [];
+const unpaidPages = [];
+for (const g of ordersFromPages9(todayPages)) {
+	if (seen.has(g.order)) continue; // already sent in a previous file -> skip
+	if (String(g.order).startsWith('UNKNOWN_')) continue;
+	if (isPaymentEmpty(todayPages[g.pages[0]])) {
+		unpaidOrders.push(g.order);
+		unpaidPages.push(...g.pages);
+	}
+}
+
+const out = {
+	json: {
+		fileName,
+		nextSeries,
+		recipient,
+		totalOrdersToday: todayGroups.length,
+		uniqueKept: todayGroups.length - duplicates.length,
+		duplicatesRemoved: duplicates.length,
+		comparedAgainstFiles: items.length - 1,
+		duplicates,
+		unpaidCount: unpaidOrders.length,
+		unpaidOrders,
+		hasUnpaid: unpaidOrders.length > 0,
 	},
-];
+	binary: { data: binary },
+};
+
+// Build a second PDF holding only the unpaid orders' pages, when there are any.
+if (unpaidPages.length > 0) {
+	const srcDoc = await PDFDocument.load(buf);
+	const unpaidDoc = await PDFDocument.create();
+	const keep = unpaidPages.slice().sort((a, b) => a - b);
+	for (const pageIndex of keep) {
+		const [copied] = await unpaidDoc.copyPages(srcDoc, [pageIndex]);
+		unpaidDoc.addPage(copied);
+	}
+	const unpaidBytes = await unpaidDoc.save();
+	out.json.unpaidFileName = `${nextSeries}-unpaid.pdf`;
+	out.binary.unpaid = await helpers.prepareBinaryData(
+		Buffer.from(unpaidBytes),
+		out.json.unpaidFileName,
+		'application/pdf',
+	);
+}
+
+return [out];

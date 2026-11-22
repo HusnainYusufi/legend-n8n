@@ -1,0 +1,142 @@
+{
+  "name": "Salla Orders — Flag Unpaid",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Salla orders — flag unpaid\n\n1. **On form submission** – upload the Salla orders PDF and the email to send the flag to.\n2. **Extract from File** – reads per-page text out of the PDF (binary `Orders_PDF`, Join Pages = off, keep source).\n3. **Flag Unpaid** – pure code: groups pages into orders by the 9-digit order id, detects orders whose **payment method** (طريقة الدفع) is empty, and builds a PDF with only those orders’ pages.\n4. **Send Email** – lists the unpaid order numbers and attaches the unpaid-only PDF.\n\nThis is a **separate** workflow; it does not touch the Salla dedup workflow.\n⚠️ Needs the `pdf-lib` module (bundled in the Docker image, allowed via `NODE_FUNCTION_ALLOW_EXTERNAL=pdf-lib`).",
+        "height": 360,
+        "width": 460,
+        "color": 4
+      },
+      "id": "b1111111-1111-1111-1111-111111111111",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "formTitle": "Salla Orders — Flag Unpaid",
+        "formDescription": "Upload the Salla orders PDF. Orders with no payment method are flagged and returned as a separate PDF.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Orders PDF",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".pdf",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Send To Email",
+              "fieldType": "email",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b2222222-2222-2222-2222-222222222222",
+      "name": "On form submission",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.6,
+      "position": [
+        120,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "Orders_PDF",
+        "options": {
+          "joinPages": false,
+          "keepSource": "both"
+        }
+      },
+      "id": "b3333333-3333-3333-3333-333333333333",
+      "name": "Extract from File",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        360,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================================\n//  \"Flag Unpaid\" Code node — find Salla orders whose payment method is empty\n//  and build a PDF containing only those orders' pages.\n//\n//  Input (one item):\n//    - binary `Orders_PDF`  : today's full orders PDF\n//    - json.text[]          : per-page text, produced by n8n's \"Extract from\n//                             File\" (PDF, Join Pages = off). pdf-parse/pdfjs\n//                             cannot run inside the Code-node sandbox, so page\n//                             text must come from that node.\n//  Output (one item):\n//    - json: counts + the list of unpaid order numbers\n//    - binary.data: a PDF with only the unpaid orders' pages (absent when none)\n//\n//  Salla invoice PDFs render Arabic as isolated, visually-reversed glyphs, so\n//  the normal Unicode label text never appears. The tokens below are the exact\n//  glyph runs n8n extracts for \"طريقة الدفع\" (payment method) and\n//  \"تفاصيل الشحن\" (shipping details, the next section). An order's payment is\n//  empty when nothing but punctuation sits between the two.\n//\n//  Requires `pdf-lib` (bundled in the image, NODE_FUNCTION_ALLOW_EXTERNAL=pdf-lib).\n// ============================================================================\nconst { PDFDocument } = require('pdf-lib');\n\nconst helpers = this.helpers;\n\nconst FORM_NODE = 'On form submission';\nconst EMAIL_FIELD = 'Send To Email';\nconst PDF_BINARY = 'Orders_PDF';\n\n// Glyph runs as extracted from the invoice PDF (spaces are stripped before use).\nconst PAY_LABEL_GLYPHS = 'ﻊ ﻓ ﺪ ﻟ ا ﺔ ﻘ ﻳ ﺮ ﻃ'; // طريقة الدفع\nconst SHIP_LABEL_GLYPHS = 'ﻦ ﺤ ﺸ ﻟ ا ﻞ ﻴ ﺻ ﺎ ﻔ ﺗ'; // تفاصيل الشحن (section after payment)\n\nconst stripSpaces = (s) => String(s).replace(/\\s+/g, '');\nconst PAY_LABEL = stripSpaces(PAY_LABEL_GLYPHS);\nconst SHIP_LABEL = stripSpaces(SHIP_LABEL_GLYPHS);\n\n// Salla order id = a 9-digit run. (A page without one is a continuation page\n// of the order that came before it.)\nconst ORDER_RE = /\\b(\\d{9})\\b/;\n\n// Group pages into orders: a page that carries an order id starts a new order;\n// pages with no id attach to the current order as continuation pages.\nfunction ordersFromPages(pages) {\n\tconst groups = [];\n\tlet cur = null;\n\tpages.forEach((p, idx) => {\n\t\tconst m = String(p).match(ORDER_RE);\n\t\tconst order = m ? m[1] : null;\n\t\tif (order) {\n\t\t\tcur = { order, pages: [idx] };\n\t\t\tgroups.push(cur);\n\t\t} else if (cur) {\n\t\t\tcur.pages.push(idx);\n\t\t} else {\n\t\t\tcur = { order: 'UNKNOWN_' + idx, pages: [idx] };\n\t\t\tgroups.push(cur);\n\t\t}\n\t});\n\treturn groups;\n}\n\n// An order is unpaid when, on its first page, the text between the payment\n// label and the shipping-details label holds no value (only a colon/spaces).\nfunction isPaymentEmpty(pageText) {\n\tconst n = stripSpaces(pageText);\n\tconst pi = n.indexOf(PAY_LABEL);\n\tif (pi === -1) return false; // no payment label on this page -> can't judge\n\tconst after = pi + PAY_LABEL.length;\n\tconst si = n.indexOf(SHIP_LABEL, after);\n\tconst slice = si > after ? n.slice(after, si) : n.slice(after, after + 40);\n\t// Strip colons (ASCII and Arabic), spaces -> what's left is the value.\n\tconst value = slice.replace(/[:：؛\\s]/g, '');\n\treturn value.length === 0;\n}\n\nconst items = $input.all();\n\n// The single input item carries the PDF binary and its per-page text.\nlet idx = -1;\nfor (let i = 0; i < items.length; i++) {\n\tif (items[i].binary && items[i].binary[PDF_BINARY]) {\n\t\tidx = i;\n\t\tbreak;\n\t}\n}\nif (idx === -1) {\n\tthrow new Error(`Could not find the orders PDF (binary \"${PDF_BINARY}\") in the input.`);\n}\nconst item = items[idx];\n\nconst pages = Array.isArray(item.json.text) ? item.json.text : [];\nif (pages.length === 0) {\n\tthrow new Error('No page text received. Is \"Extract from File\" (PDF, Join Pages = off) before this node?');\n}\n\nconst groups = ordersFromPages(pages);\n\n// Decide unpaid orders and collect their pages (0-based, for pdf-lib).\nconst unpaid = [];\nconst unpaidPages = [];\nfor (const g of groups) {\n\tif (String(g.order).startsWith('UNKNOWN_')) continue; // skip stray pages\n\tif (isPaymentEmpty(pages[g.pages[0]])) {\n\t\tunpaid.push(g.order);\n\t\tunpaidPages.push(...g.pages);\n\t}\n}\n\nconst recipient = $(FORM_NODE).first().json[EMAIL_FIELD];\nconst base = {\n\trecipient,\n\ttotalOrders: groups.filter((g) => !String(g.order).startsWith('UNKNOWN_')).length,\n\tunpaidCount: unpaid.length,\n\tunpaidOrders: unpaid,\n};\n\n// No unpaid orders -> return summary only, no attachment.\nif (unpaidPages.length === 0) {\n\treturn [{ json: { ...base, hasUnpaidPdf: false } }];\n}\n\n// Build a PDF with ONLY the unpaid orders' pages, in original order.\nconst buf = await helpers.getBinaryDataBuffer(idx, PDF_BINARY);\nconst src = await PDFDocument.load(buf);\nconst out = await PDFDocument.create();\n// Copy pages one index at a time: the sandbox does not expose the array passed\n// to copyPages([...]) as a real Array, so copy each index on its own.\nconst keep = unpaidPages.slice().sort((a, b) => a - b);\nfor (const pageIndex of keep) {\n\tconst [copied] = await out.copyPages(src, [pageIndex]);\n\tout.addPage(copied);\n}\nconst bytes = await out.save();\n\nconst fileName = 'unpaid-orders.pdf';\nconst binary = await helpers.prepareBinaryData(Buffer.from(bytes), fileName, 'application/pdf');\n\nreturn [\n\t{\n\t\tjson: { ...base, hasUnpaidPdf: true, fileName },\n\t\tbinary: { data: binary },\n\t},\n];\n"
+      },
+      "id": "b4444444-4444-4444-4444-444444444444",
+      "name": "Flag Unpaid",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "notifications.vmeals@gmail.com",
+        "toEmail": "={{ $json.recipient }}",
+        "subject": "=Salla unpaid orders — {{ $json.unpaidCount }} of {{ $json.totalOrders }} flagged",
+        "emailFormat": "html",
+        "html": "=<p><b>Unpaid Salla orders</b> (no payment method on the invoice).</p><p>Total orders: {{ $json.totalOrders }}<br>Unpaid: {{ $json.unpaidCount }}</p>{{ $json.unpaidCount > 0 ? '<p><b>Order numbers:</b></p><ul>' + $json.unpaidOrders.map(o => '<li>' + o + '</li>').join('') + '</ul><p>The attached PDF contains only these orders.</p>' : '<p>No unpaid orders found.</p>' }}",
+        "options": {
+          "fileAttachments": "data"
+        }
+      },
+      "id": "b5555555-5555-5555-5555-555555555555",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        840,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "On form submission": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Flag Unpaid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flag Unpaid": {
+      "main": [
+        [
+          {
+            "node": "Send Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

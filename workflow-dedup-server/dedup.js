@@ -166,10 +166,16 @@ const out = {
 	binary: { data: binary },
 };
 
-// Build a second PDF holding only the unpaid orders' pages, when there are any.
-// Load a fresh copy of today's full PDF and REMOVE every page that is not an
-// unpaid page. copyPages([...]) fails inside the Code-node sandbox ("`indices`
-// must be of type `Array`"), so we use removePage(index) like the dedup above.
+// Always emit all three binaries so the Send Email node's attachment list
+// (data,unpaid,clean) never references a missing field — n8n errors on a
+// missing binary field rather than skipping it, even when there are no unpaid
+// orders. copyPages([...]) fails inside the Code-node sandbox ("`indices` must
+// be of type `Array`"), so every PDF below is built with removePage(index),
+// the same way the dedup step strips pages.
+
+// Second PDF: only the unpaid orders' pages. When there are none, a one-page
+// placeholder so the attachment field still exists.
+out.json.unpaidFileName = `${nextSeries}-unpaid.pdf`;
 if (unpaidPages.length > 0) {
 	const unpaidSet = new Set(unpaidPages);
 	const unpaidDoc = await PDFDocument.load(buf);
@@ -183,30 +189,38 @@ if (unpaidPages.length > 0) {
 		.sort((a, b) => b - a)
 		.forEach((idx) => unpaidDoc.removePage(idx));
 	const unpaidBytes = await unpaidDoc.save();
-	out.json.unpaidFileName = `${nextSeries}-unpaid.pdf`;
 	out.binary.unpaid = await helpers.prepareBinaryData(
 		Buffer.from(unpaidBytes),
 		out.json.unpaidFileName,
 		'application/pdf',
 	);
-
-	// Third PDF: the clean master = today's PDF without the duplicate pages AND
-	// without the unpaid pages. Build from a fresh copy of the original and
-	// remove both sets (removePages = duplicates, unpaidPages = unpaid), so the
-	// indices still line up with the original document.
-	const cleanDoc = await PDFDocument.load(buf);
-	const dropClean = Array.from(new Set([...removePages, ...unpaidPages]));
-	dropClean
-		.slice()
-		.sort((a, b) => b - a)
-		.forEach((idx) => cleanDoc.removePage(idx));
-	const cleanBytes = await cleanDoc.save();
-	out.json.cleanFileName = `${nextSeries}-clean.pdf`;
-	out.binary.clean = await helpers.prepareBinaryData(
-		Buffer.from(cleanBytes),
-		out.json.cleanFileName,
+} else {
+	const emptyDoc = await PDFDocument.create();
+	emptyDoc.addPage();
+	const emptyBytes = await emptyDoc.save();
+	out.binary.unpaid = await helpers.prepareBinaryData(
+		Buffer.from(emptyBytes),
+		out.json.unpaidFileName,
 		'application/pdf',
 	);
 }
+
+// Third PDF: the clean master = today's PDF without the duplicate pages AND
+// without the unpaid pages. Build from a fresh copy of the original and remove
+// both sets (removePages = duplicates, unpaidPages = unpaid); indices line up
+// with the original document. With nothing to remove this equals the master.
+out.json.cleanFileName = `${nextSeries}-clean.pdf`;
+const cleanDoc = await PDFDocument.load(buf);
+const dropClean = Array.from(new Set([...removePages, ...unpaidPages]));
+dropClean
+	.slice()
+	.sort((a, b) => b - a)
+	.forEach((idx) => cleanDoc.removePage(idx));
+const cleanBytes = await cleanDoc.save();
+out.binary.clean = await helpers.prepareBinaryData(
+	Buffer.from(cleanBytes),
+	out.json.cleanFileName,
+	'application/pdf',
+);
 
 return [out];

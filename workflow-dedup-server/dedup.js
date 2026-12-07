@@ -65,7 +65,7 @@ function ordersFromPages(pages) {
 	const groups = [];
 	let cur = null;
 	pages.forEach((p, idx) => {
-		const m = String(p).match(/\b(2[6789]\d{7})\b/);
+		const m = String(p).match(/\b(\d{9})\b/);
 		const o = m ? m[1] : null;
 		if (o) {
 			cur = { order: o, pages: [idx] };

@@ -15,6 +15,12 @@ const FORM_NODE = 'On form submission';
 const EMAIL_FIELD = 'Send To Email';
 const TODAY_BINARY = 'Orders_PDF';
 
+// Salla order number = a 9-digit id starting 30 (current) or 2 then 6/7/8/9
+// (older). This is deliberately NOT a bare 9-digit match: the invoice also
+// prints the store phone 920031540 (starts 92) on every page, and a bare
+// \d{9} grabs that on all pages, making every order look like a duplicate.
+const ORDER_ID_RE = /\b((?:30|2[6789])\d{7})\b/;
+
 // ── Unpaid-order detection ───────────────────────────────────────────────────
 // Salla invoice PDFs render Arabic as isolated, visually-reversed glyphs, so the
 // normal Unicode label text never appears. These are the exact glyph runs n8n
@@ -46,7 +52,7 @@ function ordersFromPages9(pages) {
 	const groups = [];
 	let cur = null;
 	pages.forEach((p, idx) => {
-		const m = String(p).match(/\b(\d{9})\b/);
+		const m = String(p).match(ORDER_ID_RE);
 		const o = m ? m[1] : null;
 		if (o) {
 			cur = { order: o, pages: [idx] };
@@ -65,7 +71,7 @@ function ordersFromPages(pages) {
 	const groups = [];
 	let cur = null;
 	pages.forEach((p, idx) => {
-		const m = String(p).match(/\b(\d{9})\b/);
+		const m = String(p).match(ORDER_ID_RE);
 		const o = m ? m[1] : null;
 		if (o) {
 			cur = { order: o, pages: [idx] };
